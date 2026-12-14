@@ -1,0 +1,742 @@
+---
+
+title: "Stock Market Prediction Stats Project"
+
+subtitle: "MA 350 Final Project | Professor Kodi McNamara"
+
+author: "Ikey Sasson and Ziv Cohen"
+
+date: "December 10, 2026"
+
+output:
+
+  pdf_document:
+
+    fig_caption: true
+
+    latex_engine: pdflatex
+
+geometry: margin=1in
+
+fontsize: 11pt
+
+---
+
+
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(
+
+  echo = FALSE,
+
+  message = FALSE,
+
+  warning = FALSE
+
+)
+
+
+
+library(ggformula)
+
+library(knitr)
+
+
+
+clean_num <- function(x) {
+
+  as.numeric(gsub(",", "", as.character(x)))
+
+}
+
+
+
+# Load and clean S&P 500 dataset
+
+sp <- read.csv("S&P Returns 5-1-20 to 5-1-21.csv", stringsAsFactors = FALSE)
+
+sp$Date <- as.Date(sp$Date, format = "%d-%b-%y")
+
+for (col_name in c("Open", "High", "Low", "Close", "Adj.Close", "Volume")) {
+
+  sp[[col_name]] <- clean_num(sp[[col_name]])
+
+}
+
+sp <- sp[order(sp$Date), ]
+
+rownames(sp) <- NULL
+
+
+
+prev_close <- c(NA, sp$Close[-nrow(sp)])
+
+sp$Percent_Return <- 100 * (sp$Close - prev_close) / prev_close
+
+
+
+# Build lag dataframe for S&P 500
+
+n_days <- nrow(sp)
+
+returns <- sp$Percent_Return
+
+
+
+lag_df <- data.frame(
+
+  Current = returns,
+
+  Lag1 = c(rep(NA, 1), returns[1:(n_days - 1)]),
+
+  Lag2 = c(rep(NA, 2), returns[1:(n_days - 2)]),
+
+  Lag3 = c(rep(NA, 3), returns[1:(n_days - 3)]),
+
+  Lag4 = c(rep(NA, 4), returns[1:(n_days - 4)])
+
+)
+
+
+
+# Manual autocorrelation and t-test function
+
+autocorrelation <- function(ret_vec, lag, alpha_level = 0.05) {
+
+  n_len <- length(ret_vec)
+
+  x <- ret_vec[(lag + 2):n_len]
+
+  y <- ret_vec[2:(n_len - lag)]
+
+  valid <- !is.na(x) & !is.na(y)
+
+  x <- x[valid]
+
+  y <- y[valid]
+
+
+
+  r <- sum((x - mean(x)) * (y - mean(y))) /
+
+    sqrt(sum((x - mean(x))^2) * sum((y - mean(y))^2))
+
+  n_pairs <- length(x)
+
+  t_stat <- r * sqrt(n_pairs - 2) / sqrt(1 - r^2)
+
+  p_val <- 2 * pt(-abs(t_stat), df = n_pairs - 2)
+
+
+
+  data.frame(
+
+    Lag = lag,
+
+    r = r,
+
+    t_stat = t_stat,
+
+    p_value = p_val,
+
+    Significant = ifelse(p_val < alpha_level, "Yes", "No"),
+
+    stringsAsFactors = FALSE
+
+  )
+
+}
+
+
+
+# S&P 500 lags 1 to 4
+
+sp_acf <- do.call(rbind, lapply(1:4, function(k) autocorrelation(returns, k)))
+
+
+
+# S&P 500 autoregressive models on common complete cases (n = 243)
+
+model_df <- na.omit(lag_df)
+
+m1 <- lm(Current ~ Lag1, data = model_df)
+
+m2 <- lm(Current ~ Lag1 + Lag3, data = model_df)
+
+m3 <- lm(Current ~ Lag1 + Lag2 + Lag3, data = model_df)
+
+m4 <- lm(Current ~ Lag1 + Lag2 + Lag3 + Lag4, data = model_df)
+
+
+
+# Helper for individual stocks
+
+stock_files <- c(
+
+  Amazon = "Amazon Returns 5-1-20 to 5-1-21.csv",
+
+  Apple = "Apple Returns 5-1-20 to 5-1-21.csv",
+
+  Facebook = "Facebook Returns 5-1-20 to 5-1-21.csv",
+
+  Google = "Google Returns 5-1-20 to 5-1-21.csv",
+
+  Microsoft = "Microsoft Returns 5-1-20 to 5-1-21.csv",
+
+  Netflix = "Netflix Returns 5-1-20 to 5-1-21.csv",
+
+  Tesla = "Tesla Returns 5-1-20 to 5-1-21.csv"
+
+)
+
+
+
+load_stock_returns <- function(filepath) {
+
+  df <- read.csv(filepath, stringsAsFactors = FALSE)
+
+  df$Date <- as.Date(df$Date)
+
+  df$Close <- clean_num(df$Close)
+
+  df <- df[order(df$Date), ]
+
+  prev <- c(NA, df$Close[-nrow(df)])
+
+  100 * (df$Close - prev) / prev
+
+}
+
+
+
+stock_returns <- lapply(stock_files, load_stock_returns)
+
+stock_acf_4 <- lapply(stock_returns, function(r_vec) {
+
+  do.call(rbind, lapply(1:4, function(k) autocorrelation(r_vec, k)))
+
+})
+
+stock_acf_10 <- lapply(stock_returns, function(r_vec) {
+
+  do.call(rbind, lapply(1:10, function(k) autocorrelation(r_vec, k)))
+
+})
+
+
+
+# Fit individual stock AR models using significant lags (or strongest lag)
+
+stock_summary_list <- lapply(names(stock_files), function(nm) {
+
+  r_vec <- stock_returns[[nm]]
+
+  acf10 <- stock_acf_10[[nm]]
+
+  sig_lags <- acf10$Lag[acf10$Significant == "Yes"]
+
+  strongest_idx <- which.max(abs(acf10$r))
+
+  strongest_lag <- acf10$Lag[strongest_idx]
+
+  strongest_r <- acf10$r[strongest_idx]
+
+
+
+  used_lags <- if (length(sig_lags) > 0) sig_lags else strongest_lag
+
+  n_len <- length(r_vec)
+
+  df_lag <- data.frame(Current = r_vec)
+
+  for (k in used_lags) {
+
+    df_lag[[paste0("Lag", k)]] <- c(rep(NA, k), r_vec[1:(n_len - k)])
+
+  }
+
+  df_lag <- na.omit(df_lag)
+
+  form <- as.formula(paste("Current ~", paste(paste0("Lag", used_lags), collapse = " + ")))
+
+  fit <- lm(form, data = df_lag)
+
+  s <- summary(fit)
+
+  f_stat <- s$fstatistic
+
+  overall_p <- pf(f_stat[1], f_stat[2], f_stat[3], lower.tail = FALSE)
+
+
+
+  data.frame(
+
+    Stock = nm,
+
+    Sig_Lags = if (length(sig_lags) > 0) paste(sig_lags, collapse = ", ") else "None",
+
+    Strongest = sprintf("Lag %d (%+.3f)", strongest_lag, strongest_r),
+
+    Used_Lags = paste(used_lags, collapse = ", "),
+
+    Adj_R2 = round(s$adj.r.squared, 3),
+
+    Model_p = round(overall_p, 4),
+
+    stringsAsFactors = FALSE
+
+  )
+
+})
+
+stock_summary <- do.call(rbind, stock_summary_list)
+
+stock_summary <- stock_summary[order(-stock_summary$Adj_R2), ]
+
+rownames(stock_summary) <- NULL
+
+```
+
+
+
+# 1. Introduction
+
+
+
+Stock markets produce daily streams of price data where each trading day builds on the one before it. In standard regression analysis, we usually assume that observations are independent of one another, but financial time series can break that assumption when past price movements carry information about future returns. Two standard statistical tools for testing this behavior are autocorrelation, which measures how strongly a series correlates with earlier versions of itself, and autoregression, which uses past values of a series as predictors in a linear regression model (Penn State Eberly College of Science, Lesson 10.2).
+
+
+
+The motivation behind this project is a practical question in both statistics and investing: do daily stock returns contain real, predictable patterns from recent trading days, or do they behave mostly like random noise? If statistically significant autocorrelation exists at certain lags, an investor might be able to build a simple trading rule around those patterns. Looking at both a broad market index like the S&P 500 and seven individual technology stocks during the post-pandemic recovery window of May 2020 through April 2021 also lets us test whether short-term patterns show up more clearly at the market level or inside specific companies.
+
+
+
+Our main goals are to clean and visualize one year of S&P 500 daily price data in R, test the first four lags of daily percent returns for statistically significant autocorrelation, and propose an investment strategy based on those results. From there, we compare multiple autoregressive linear models to choose the best predictive specification for the S&P 500, and then extend the same autocorrelation and autoregressive modeling framework to seven individual stocks (Amazon, Apple, Facebook, Google, Microsoft, Netflix, and Tesla) to see which companies exhibit the strongest autocorrelation.
+
+
+
+In the rest of this paper, Section 2 explains our data-cleaning steps and statistical methods. Section 3 presents our visualizations, hypothesis test tables, S&P 500 models, and individual stock findings. Section 4 ties those findings back to our original goals, discusses the limits of our analysis, and suggests directions for future work.
+
+
+
+# 2. Approach
+
+
+
+We started with the historical S&P 500 dataset containing 248 trading days from May 7, 2020 to April 30, 2021. Because the raw file stored dates as text in reverse chronological order and included commas in numeric columns, we first converted the date column to an R `Date` type, stripped commas before coercing all price and volume fields to numeric values, and sorted the rows in ascending date order. We then created a daily percent return variable from consecutive closing prices:
+
+
+
+$$y_t = 100 \times \frac{\text{Close}_t - \text{Close}_{t-1}}{\text{Close}_{t-1}}$$
+
+
+
+Before running lag tests, we plotted the closing price against date with a linear trend line to confirm the overall market direction during the year.
+
+
+
+To examine serial dependence, we constructed a lagged data frame pairing each day's percent return ($y_t$) with its prior returns at lags $k = 1, 2, 3, 4$, where the $k$-th lag of observation $t$ is observation $t - k$ (Penn State Eberly College of Science, Lesson 10.2). We plotted current returns against each of the first four lags in a $2 \times 2$ grid with fitted linear trend lines to check for visual patterns. Rather than relying on a built-in correlation function, we computed each sample autocorrelation $r_k$ directly from the Pearson correlation formula:
+
+
+
+$$r_k = \frac{\sum_{i=1}^{n_{\text{pairs}}} (x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\sum_{i=1}^{n_{\text{pairs}}} (x_i - \bar{x})^2 \sum_{i=1}^{n_{\text{pairs}}} (y_i - \bar{y})^2}}$$
+
+
+
+To determine whether each correlation differed significantly from zero ($H_0: \rho_k = 0$ versus $H_a: \rho_k \neq 0$), we used the $t$-test for correlation with $n_{\text{pairs}} - 2$ degrees of freedom (Bobbitt, 2021):
+
+
+
+$$t = \frac{r_k \sqrt{n_{\text{pairs}} - 2}}{\sqrt{1 - r_k^2}}$$
+
+
+
+Two-sided $p$-values were calculated in R with `pt()` and evaluated at the $\alpha = 0.05$ significance level. We wrapped this calculation into a reusable R function, looped across lags 1 through 4, and displayed the results in a color-coded autocorrelation function (ACF) bar plot with a horizontal reference line at $y = 0$.
+
+
+
+For predictive modeling, we fit four autoregressive linear models on the S&P 500 using ordinary least squares (`lm()`), where current daily percent return is predicted by combinations of lagged returns (Penn State Eberly College of Science, Lesson 10.2):
+
+
+
+$$y_t = \beta_0 + \beta_1 y_{t-1} + \beta_2 y_{t-2} + \dots + \beta_p y_{t-p} + \varepsilon_t$$
+
+
+
+All four S&P 500 models were fit on the same complete set of $n = 243$ observations so their adjusted $R^2$ values could be compared fairly. Finally, we applied the same cleaning and correlation-testing pipeline to seven individual stock datasets (252 trading days each from May 1, 2020 to April 30, 2021). For each stock, we produced a 4-lag ACF plot and tested lags 1 through 10 at $\alpha = 0.05$, then fit an autoregressive model using that stock's significant lags (or its single strongest lag when none were significant).
+
+
+
+# 3. Results
+
+
+
+## S&P 500 Trend and Autocorrelation
+
+
+
+Over the 248 trading days in our sample, the S&P 500 climbed steadily from a closing value of 2,881.19 on May 7, 2020 to 4,181.17 on April 30, 2021. Figure 1 shows this upward trajectory along with a linear line of best fit, reflecting a strong recovery market with short pullbacks along the way.
+
+
+
+```{r fig1-sp-trend, fig.width=6.2, fig.height=3.6, fig.cap="Daily S&P 500 closing prices from May 7, 2020 to April 30, 2021, with a fitted linear trend line."}
+
+gf_labs(
+
+  gf_lm(gf_point(Close ~ Date, data = sp), col = "mediumvioletred"),
+
+  x = "Date",
+
+  y = "Closing Price (USD)"
+
+)
+
+```
+
+
+
+When we shift from raw prices to daily percent returns and plot current returns against lags 1 through 4 (Figure 2), the points form loose clouds centered near zero, with subtle downward slopes at lags 1 and 3 and a slight upward slope at lag 2.
+
+
+
+```{r fig2-lag-scatter, fig.width=6.4, fig.height=5.0, fig.cap="Scatter plots of current S&P 500 daily percent returns versus lagged returns (lags 1 through 4) with fitted regression lines."}
+
+line_colors <- c("mediumvioletred", "chartreuse3", "darkgoldenrod", "orchid4")
+
+par(mfrow = c(2, 2), mar = c(4.2, 4.2, 2.5, 1.0))
+
+for (k in 1:4) {
+
+  lag_vals <- lag_df[, k + 1]
+
+  plot(
+
+    lag_df$Current, lag_vals,
+
+    xlab = "Current Percent Return",
+
+    ylab = paste("Lag", k, "Percent Return"),
+
+    main = paste("Lag", k)
+
+  )
+
+  abline(lm(lag_vals ~ lag_df$Current), col = line_colors[k], lwd = 2.5)
+
+}
+
+par(mfrow = c(1, 1))
+
+```
+
+
+
+Table 1 reports the exact autocorrelation coefficients, $t$-statistics, and $p$-values for lags 1 through 4, and Figure 3 displays the same results as an ACF bar plot. At the $\alpha = 0.05$ level, two lags are statistically significant: Lag 1 ($r = -0.126$, $p = 0.048$) and Lag 3 ($r = -0.144$, $p = 0.025$). Lag 2 is positive and close to the cutoff ($r = 0.119$, $p = 0.063$), while Lag 4 is close to zero ($r = -0.038$, $p = 0.558$).
+
+
+
+```{r table1-sp-acf}
+
+t1 <- data.frame(
+
+  Lag = sp_acf$Lag,
+
+  `Correlation (r)` = sprintf("%.3f", sp_acf$r),
+
+  `t-Statistic` = sprintf("%.3f", sp_acf$t_stat),
+
+  `p-Value` = sprintf("%.3f", sp_acf$p_value),
+
+  Significant = sp_acf$Significant,
+
+  check.names = FALSE
+
+)
+
+kable(
+
+  t1,
+
+  align = c("c", "r", "r", "r", "c"),
+
+  caption = "Autocorrelation test results for S&P 500 daily percent returns across lags 1 through 4 ($\\alpha = 0.05$)."
+
+)
+
+```
+
+
+
+```{r fig3-sp-acf, fig.width=6.0, fig.height=3.6, fig.cap="Autocorrelation function (ACF) bar plot of S&P 500 daily percent returns across lags 1 through 4 ($\\alpha = 0.05$)."}
+
+bar_cols <- ifelse(sp_acf$Significant == "Yes", "mediumvioletred", "darkgoldenrod")
+
+par(mar = c(4.2, 4.5, 2.5, 1.0))
+
+barplot(
+
+  sp_acf$r,
+
+  names.arg = sp_acf$Lag,
+
+  col = bar_cols,
+
+  xlab = "Lag",
+
+  ylab = "Correlation Coefficient",
+
+  main = "ACF Plot of S&P 500 Daily Percent Returns",
+
+  ylim = c(-0.18, 0.18)
+
+)
+
+abline(h = 0, lwd = 2)
+
+legend(
+
+  "topright",
+
+  legend = c("Significant", "Not Significant"),
+
+  fill = c("mediumvioletred", "darkgoldenrod"),
+
+  bty = "o",
+
+  cex = 0.85
+
+)
+
+```
+
+
+
+Because both significant correlations are negative, the S&P 500 displayed short-term mean reversion during this year: an up day tended to be followed by a down day one and three trading days later, and a down day tended to bounce back. A straightforward strategy based on this pattern is to "buy the dip," entering after a negative return day and waiting or taking profits after a strong up day. The strongest buy signal would occur when both one day ago and three days ago closed lower, since both significant lags point toward a rebound.
+
+
+
+## S&P 500 Autoregressive Models
+
+
+
+We built four autoregressive models on the $n = 243$ complete S&P 500 observations: Model 1 uses Lag 1 only, Model 2 uses the two significant lags (Lag 1 and Lag 3), Model 3 adds the borderline Lag 2, and Model 4 includes all four lags. Table 2 summarizes their coefficients, $p$-values, and overall fit.
+
+
+
+```{r table2-sp-models}
+
+fmt_model_row <- function(name, fit) {
+
+  s <- summary(fit)
+
+  coefs <- s$coefficients[-1, , drop = FALSE]
+
+  pred_txt <- paste(
+
+    sprintf("%s (%+.3f, p = %.3f)", rownames(coefs), coefs[, 1], coefs[, 4]),
+
+    collapse = "; "
+
+  )
+
+  f_stat <- s$fstatistic
+
+  overall_p <- pf(f_stat[1], f_stat[2], f_stat[3], lower.tail = FALSE)
+
+  data.frame(
+
+    Model = name,
+
+    `Predictors (Estimate, p-value)` = pred_txt,
+
+    `Multiple $R^2$` = sprintf("%.4f", s$r.squared),
+
+    `Adjusted $R^2$` = sprintf("%.4f", s$adj.r.squared),
+
+    `Overall p-Value` = sprintf("%.4f", overall_p),
+
+    check.names = FALSE,
+
+    stringsAsFactors = FALSE
+
+  )
+
+}
+
+
+
+t2 <- rbind(
+
+  fmt_model_row("Model 1", m1),
+
+  fmt_model_row("Model 2", m2),
+
+  fmt_model_row("Model 3", m3),
+
+  fmt_model_row("Model 4", m4)
+
+)
+
+kable(
+
+  t2,
+
+  align = c("l", "l", "r", "r", "r"),
+
+  caption = "Comparison of four autoregressive linear models predicting S&P 500 daily percent returns ($n = 243$)."
+
+)
+
+```
+
+
+
+All four models are statistically significant overall ($p < 0.025$) and have positive intercepts around $0.19\%$ to $0.21\%$ per day, reflecting the upward drift of the market during this period. Based on adjusted $R^2$, **Model 4** (all four lags) is the best predictive model with an adjusted $R^2$ of $0.0357$, slightly ahead of Model 3 ($0.0330$) and Model 2 ($0.0265$). However, if we prefer a simpler model with no clearly insignificant predictors, Model 2 is a close alternative, since Lag 4 has a high $p$-value ($p = 0.196$) in Model 4. Even for the best model, past returns explain only about $3.6\%$ of the variance in daily S&P 500 returns.
+
+
+
+## Individual Stock Findings
+
+
+
+To see whether individual companies behave differently from the index, we tested lags 1 through 10 for seven major stocks at $\alpha = 0.05$, plotted the first four lags in ACF charts alongside the S&P 500 for direct visual comparison (Figure 4), and fit an autoregressive model for each stock using its significant lags (or its strongest lag if none were significant). Table 3 summarizes the findings.
+
+
+
+```{r table3-stocks}
+
+t3 <- data.frame(
+
+  Stock = stock_summary$Stock,
+
+  `Significant Lags (1 to 10)` = stock_summary$Sig_Lags,
+
+  `Strongest Lag (r)` = stock_summary$Strongest,
+
+  `Lags in AR Model` = stock_summary$Used_Lags,
+
+  `Adjusted $R^2$` = sprintf("%.3f", stock_summary$Adj_R2),
+
+  `Model p-Value` = sprintf("%.4f", stock_summary$Model_p),
+
+  check.names = FALSE
+
+)
+
+kable(
+
+  t3,
+
+  align = c("l", "c", "l", "c", "r", "r"),
+
+  caption = "Autocorrelation (lags 1 through 10) and autoregressive model summary for seven individual stocks ($\\alpha = 0.05$)."
+
+)
+
+```
+
+
+
+Looking across the seven stocks, **Netflix** and **Facebook** clearly show the greatest autocorrelation. Netflix had the most significant lags (lags 1, 3, 4, and 5) and the highest-performing autoregressive model (adjusted $R^2 = 0.071$, $p = 0.0002$), driven primarily by a positive Lag 4 predictor ($p = 0.0067$), with Lag 5 right on the margin ($p = 0.0514$). Facebook produced the single strongest correlation of any stock at Lag 3 ($r = -0.227$) and the second-best model (adjusted $R^2 = 0.059$, $p = 0.0002$), with both Lag 3 ($p = 0.0003$) and a positive Lag 4 ($p = 0.0492$) individually significant.
+
+
+
+The remaining stocks showed weaker or more isolated patterns. Amazon had one significant lag at Lag 3 ($r = -0.183$, model $p = 0.0039$), explaining about $2.9\%$ of return variation. Microsoft was significant only at Lag 1 ($r = -0.140$, $p = 0.0271$), resembling the S&P 500's next-day mean reversion. Google ($r = -0.159$, $p = 0.0127$) and Tesla ($r = -0.127$, $p = 0.0462$) were significant only at Lag 5, which lies outside the 4-lag ACF plots; because five trading days equals one full market week, this may point to a mild weekly reversal effect, though Tesla's result sits just under the $0.05$ threshold. Finally, Apple had no significant lags across lags 1 through 10 and an insignificant model (adjusted $R^2 = 0.002$, $p = 0.2258$), showing essentially no autocorrelation.
+
+
+
+```{r fig4-all-acf, fig.width=7.0, fig.height=8.8, fig.cap="Four-lag ACF plots comparing the S&P 500 index and the seven individual stocks ($\\alpha = 0.05$)."}
+
+plot_acf_panel <- function(acf_df, title_txt) {
+
+  cols <- ifelse(acf_df$Significant == "Yes", "mediumvioletred", "darkgoldenrod")
+
+  y_lim <- max(0.12, max(abs(acf_df$r)) * 1.35)
+
+  barplot(
+
+    acf_df$r,
+
+    names.arg = acf_df$Lag,
+
+    col = cols,
+
+    xlab = "Lag",
+
+    ylab = "Correlation",
+
+    main = title_txt,
+
+    ylim = c(-y_lim, y_lim),
+
+    cex.main = 0.95,
+
+    cex.lab = 0.85,
+
+    cex.axis = 0.8
+
+  )
+
+  abline(h = 0, lwd = 1.5)
+
+  legend(
+
+    "topright",
+
+    legend = c("Significant", "Not Significant"),
+
+    fill = c("mediumvioletred", "darkgoldenrod"),
+
+    bty = "o",
+
+    cex = 0.65
+
+  )
+
+}
+
+
+
+par(mfrow = c(4, 2), mar = c(3.6, 3.8, 2.2, 0.8))
+
+plot_acf_panel(sp_acf, "S&P 500 ACF Plot")
+
+for (nm in names(stock_acf_4)) {
+
+  plot_acf_panel(stock_acf_4[[nm]], paste(nm, "ACF Plot"))
+
+}
+
+par(mfrow = c(1, 1))
+
+```
+
+
+
+# 4. Discussion and Conclusions
+
+
+
+Returning to our original goals, we found statistically significant short-term autocorrelation in both the S&P 500 and six of the seven individual stocks during the 2020 to 2021 period. Most of the strongest correlations were negative, pointing to mean reversion rather than momentum: gains tended to be followed by pullbacks one to five trading days later, and losses tended to bounce back. Netflix was the main exception, with a positive Lag 4 correlation. Comparing the index to individual stocks also showed that predictability was slightly stronger in a few individual names (Netflix at $7.1\%$ adjusted $R^2$ and Facebook at $5.9\%$) than in the broader S&P 500 ($3.6\%$ adjusted $R^2$), while a mega-cap stock like Apple behaved almost completely like random noise.
+
+
+
+At the same time, our results highlight several important limits and loose ends. First, even our strongest models leave more than $92\%$ of daily return variation unexplained, so any "buy the dip" strategy would face high day-to-day noise. Real-world trading frictions like bid-ask spreads, slippage, and short-term capital gains taxes could easily wipe out small daily edges. Second, running 70 separate hypothesis tests across the individual stocks (10 lags times 7 stocks) at $\alpha = 0.05$ means we would expect roughly 3 to 4 false positives by pure chance even if no true autocorrelation existed. Finding 10 significant lags suggests that some of these patterns are genuine, but borderline results like Tesla's Lag 5 ($p = 0.046$) should be treated cautiously. Third, all models were evaluated strictly in-sample on a single unusual year dominated by the post-COVID bull market, so there is no guarantee that these exact lag patterns hold during flat or bearish markets.
+
+
+
+Future work on this project could build directly on these gaps. Expanding the dataset to five or ten years across different economic cycles would test whether these lag effects are stable or specific to 2020 and 2021. Using partial autocorrelation (PACF) plots alongside AIC or BIC model selection would make lag choices more systematic (Penn State Eberly College of Science, Lesson 10.2), and applying a multiple-testing correction such as Bonferroni or Benjamini-Hochberg would filter out likely false positives. Most importantly, evaluating the autoregressive models and the "buy the dip" rule in an out-of-sample rolling backtest against a simple buy-and-hold benchmark, while accounting for transaction costs and volatility clustering through models like GARCH, would show whether these statistical signals have real financial value.
+
+
+
+# References
+
+
+
+Bobbitt, Z. (2021, July 14). *How to Perform a t-Test for Correlation*. Statology. https://www.statology.org/t-test-for-correlation/
+
+
+
+Penn State Eberly College of Science. (n.d.). *STAT 462: Applied Regression Analysis, Lesson 10.2: Autocorrelation and Time Series Methods*. https://online.stat.psu.edu/stat462/node/188/
+

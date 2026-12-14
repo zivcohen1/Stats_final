@@ -2,5 +2,393 @@
 title: "work"
 output: html_document
 ---
+Question 2:
+```{r}
+sp = read.table("S&P Returns 5-1-20 to 5-1-21.csv", header = TRUE, sep = ",")
+str(sp)
+```
 
-happy hanukah 
+```{r}
+sp$Date = as.Date(sp$Date, format = "%d-%b-%y")
+```
+
+```{r}
+remove.commas = function(x) {
+  numbers = rep(NA, length(x))
+  for (i in 1:length(x)) {
+    pieces = strsplit(as.character(x[i]), split = ",")[[1]]
+    numbers[i] = as.numeric(paste(pieces, collapse = ""))
+  }
+  return(numbers)
+}
+
+sp$Open = remove.commas(sp$Open)
+sp$High = remove.commas(sp$High)
+sp$Low = remove.commas(sp$Low)
+sp$Close = remove.commas(sp$Close)
+sp$Adj.Close = remove.commas(sp$Adj.Close)
+sp$Volume = remove.commas(sp$Volume)
+str(sp)
+```
+
+```{r}
+sp = sp[nrow(sp):1, ]
+rownames(sp) = 1:nrow(sp)
+head(sp)
+```
+```{r}
+previous.close = c(NA, sp$Close[-nrow(sp)])
+sp$`Percent Return` = 100 * (sp$Close - previous.close) / previous.close
+head(sp)
+```
+
+Question 3:
+```{r}
+library(ggformula)
+
+gf_lm(gf_point(Close ~ Date, data = sp), col = "mediumvioletred")
+```
+
+Question 4:
+```{r}
+n.days = nrow(sp)
+returns = sp$`Percent Return`
+
+lag_df = data.frame(
+  Current = returns,
+  Lag1 = c(rep(NA, 1), returns[1:(n.days - 1)]),
+  Lag2 = c(rep(NA, 2), returns[1:(n.days - 2)]),
+  Lag3 = c(rep(NA, 3), returns[1:(n.days - 3)]),
+  Lag4 = c(rep(NA, 4), returns[1:(n.days - 4)])
+)
+head(lag_df, 10)
+```
+
+
+Question 5:
+```{r}
+num.lags = 4
+line.colors = c("mediumvioletred", "chartreuse3", "darkgoldenrod", "orchid4")
+
+par(mfrow = c(2, 2))
+for (k in 1:num.lags) {
+  lag.values = lag_df[, k + 1]
+  plot(lag_df$Current, lag.values,
+       xlab = "Current Percent Return",
+       ylab = paste("Lag", k, "Percent Return"),
+       main = paste("Lag", k))
+  abline(lm(lag.values ~ lag_df$Current), col = line.colors[k], lwd = 3)
+}
+```
+
+
+Question 6:
+```{r}
+x = lag_df$Current[3:n.days]
+y = lag_df$Lag1[3:n.days]
+
+numerator = sum((x - mean(x)) * (y - mean(y)))
+denominator = sqrt(sum((x - mean(x))^2) * sum((y - mean(y))^2))
+
+r.lag1 = numerator / denominator
+r.lag1
+cor(x, y)
+```
+
+
+Question 7:
+```{r}
+n.pairs = length(x)
+
+t.stat = r.lag1 * sqrt(n.pairs - 2) / sqrt(1 - r.lag1^2)
+p.value = 2 * pt(-abs(t.stat), df = n.pairs - 2)
+
+t.stat
+p.value
+```
+
+
+Question 8:
+```{r}
+autocorrelation = function(lag, alpha_level = 0.05) {
+  stopifnot(lag %in% 1:4, alpha_level > 0, alpha_level < 1)
+
+  n.days = nrow(lag_df)
+  rows = (lag + 2):n.days
+  x = lag_df$Current[rows]
+  y = lag_df[rows, lag + 1]
+
+  numerator = sum((x - mean(x)) * (y - mean(y)))
+  denominator = sqrt(sum((x - mean(x))^2) * sum((y - mean(y))^2))
+  r = numerator / denominator
+
+  n.pairs = length(x)
+  t.stat = r * sqrt(n.pairs - 2) / sqrt(1 - r^2)
+  p.value = 2 * pt(-abs(t.stat), df = n.pairs - 2)
+
+  output = data.frame(r = r,
+                      test_statistic = t.stat,
+                      p_value = p.value,
+                      significant = p.value < alpha_level)
+  return(output)
+}
+
+autocorrelation(1)
+```
+
+Question 9:
+```{r}
+results = data.frame(r = rep(NA, num.lags),
+                     test_statistic = rep(NA, num.lags),
+                     p_value = rep(NA, num.lags),
+                     significant = rep(NA, num.lags),
+                     lag = rep(NA, num.lags))
+
+for (k in 1:num.lags) {
+  output = autocorrelation(k)
+  results$r[k] = output$r
+  results$test_statistic[k] = output$test_statistic
+  results$p_value[k] = output$p_value
+  results$significant[k] = output$significant
+  results$lag[k] = k
+}
+
+results
+```
+
+
+Question 10:
+```{r}
+bar.colors = ifelse(results$significant, "mediumvioletred", "darkgoldenrod")
+
+barplot(results$r,
+        names.arg = results$lag,
+        col = bar.colors,
+        xlab = "Lag",
+        ylab = "Correlation Coefficient",
+        main = "ACF Plot of S&P 500 Daily Percent Returns")
+
+abline(h = 0, lty = 1, lwd = 2)
+
+legend("topright",
+       legend = c("Significant", "Not Significant"),
+       col = c("mediumvioletred", "darkgoldenrod"),
+       pch = 15)
+```
+
+
+Question 11:
+Using a significance level of 0.05, lag 1 and lag 3 are statistically significant.
+
+Lag 1 has r = −0.126 and p = 0.048. Since 0.048 < 0.05, it is significant.
+Lag 3 has r = −0.144 and p = 0.025. Since 0.025 < 0.05, it is significant.
+Lag 2 (r = 0.119, p = 0.063) and lag 4 (r = −0.038, p = 0.558) are not significant because their p-values are above 0.05.
+
+Both significant correlations are negative. This means that when the S&P 500 goes up on one day, it tends to go down 1 day later and 3 days later, and the reverse when it goes down. This pattern is called mean reversion.
+
+Since the significant correlations are negative, a strategy would be to "buy the dip." When the S&P 500 has a down day, buy, because the negative correlation suggests the next day (and 3 days later) is more likely to be an up day. When the S&P 500 has an up day, sell or wait, because a down day is more likely to follow. The signal would be strongest when both 1 day ago and 3 days ago were down days, since both significant lags would then point toward an up day.
+
+Question 12:
+```{r}
+model.df = na.omit(lag_df)
+nrow(model.df)
+```
+
+Model 1 - yesterday only
+```{r}
+model.1 = lm(Current ~ Lag1, data = model.df)
+summary(model.1)
+```
+Model 2 - only the lags that were significant
+```{r}
+model.2 = lm(Current ~ Lag1 + Lag3, data = model.df)
+summary(model.2)
+```
+
+Model 3 - add lag 2, which was close to significant (p = 0.063)
+```{r}
+model.3 = lm(Current ~ Lag1 + Lag2 + Lag3, data = model.df)
+summary(model.3)
+```
+
+Model 4 - all four lags
+```{r}
+model.4 = lm(Current ~ Lag1 + Lag2 + Lag3 + Lag4, data = model.df)
+summary(model.4)
+```
+Compare
+```{r}
+model.comparison = data.frame(
+  model = c("Lag1", "Lag1 + Lag3", "Lag1 + Lag2 + Lag3", "All four lags"),
+  adj.r.squared = c(summary(model.1)$adj.r.squared,
+                    summary(model.2)$adj.r.squared,
+                    summary(model.3)$adj.r.squared,
+                    summary(model.4)$adj.r.squared))
+model.comparison
+```
+
+Question 13:
+```{r}
+clean.stock = function(file.name) {
+  stock = read.table(file.name, header = TRUE, sep = ",")
+  stock$Date = as.Date(stock$Date, format = "%Y-%m-%d")
+  stopifnot(sum(is.na(stock$Date)) == 0)
+  stock$Close = remove.commas(stock$Close)
+  if (stock$Date[1] > stock$Date[nrow(stock)]) {
+    stock = stock[nrow(stock):1, ]
+  }
+  previous.close = c(NA, stock$Close[-nrow(stock)])
+  stock$`Percent Return` = 100 * (stock$Close - previous.close) / previous.close
+  return(stock)
+}
+```
+
+```{r}
+make.lag.df = function(returns, max.lag) {
+  n.days = length(returns)
+  lag.df = data.frame(Current = returns)
+  for (k in 1:max.lag) {
+    lag.df[[paste("Lag", k, sep = "")]] = c(rep(NA, k), returns[1:(n.days - k)])
+  }
+  return(lag.df)
+}
+```
+
+```{r}
+lag.corr.test = function(lag.df, lag, alpha_level = 0.05) {
+  stopifnot(lag >= 1, lag <= ncol(lag.df) - 1, alpha_level > 0, alpha_level < 1)
+
+  n.days = nrow(lag.df)
+  rows = (lag + 2):n.days
+  x = lag.df$Current[rows]
+  y = lag.df[rows, lag + 1]
+
+  numerator = sum((x - mean(x)) * (y - mean(y)))
+  denominator = sqrt(sum((x - mean(x))^2) * sum((y - mean(y))^2))
+  r = numerator / denominator
+
+  n.pairs = length(x)
+  t.stat = r * sqrt(n.pairs - 2) / sqrt(1 - r^2)
+  p.value = 2 * pt(-abs(t.stat), df = n.pairs - 2)
+
+  output = data.frame(r = r,
+                      test_statistic = t.stat,
+                      p_value = p.value,
+                      significant = p.value < alpha_level)
+  return(output)
+}
+```
+
+```{r}
+acf.table = function(lag.df, num.lags, alpha_level = 0.05) {
+  results = data.frame(r = rep(NA, num.lags),
+                       test_statistic = rep(NA, num.lags),
+                       p_value = rep(NA, num.lags),
+                       significant = rep(NA, num.lags),
+                       lag = rep(NA, num.lags))
+  for (k in 1:num.lags) {
+    output = lag.corr.test(lag.df, k, alpha_level)
+    results$r[k] = output$r
+    results$test_statistic[k] = output$test_statistic
+    results$p_value[k] = output$p_value
+    results$significant[k] = output$significant
+    results$lag[k] = k
+  }
+  return(results)
+}
+```
+
+```{r}
+draw.acf = function(results, title) {
+  bar.colors = ifelse(results$significant, "mediumvioletred", "darkgoldenrod")
+  barplot(results$r,
+          names.arg = results$lag,
+          col = bar.colors,
+          xlab = "Lag",
+          ylab = "Correlation Coefficient",
+          main = title)
+  abline(h = 0, lty = 1, lwd = 2)
+  legend("topright",
+         legend = c("Significant", "Not Significant"),
+         col = c("mediumvioletred", "darkgoldenrod"),
+         pch = 15)
+  invisible(TRUE)
+}
+```
+
+```{r}
+fit.ar.model = function(lag.df, lags) {
+  columns = c("Current", paste("Lag", lags, sep = ""))
+  model = lm(Current ~ ., data = lag.df[, columns])
+  return(model)
+}
+```
+
+```{r}
+stock.names = c("Amazon", "Apple", "Facebook", "Google", "Microsoft", "Netflix", "Tesla")
+num.stocks = length(stock.names)
+max.lag = 10
+num.plot.lags = 4
+
+stock.lags = list()
+stock.acf = list()
+
+for (name in stock.names) {
+  file.name = paste(name, "Returns 5-1-20 to 5-1-21.csv")
+  stock = clean.stock(file.name)
+  show(paste(name, "lowest daily return:", round(min(stock$`Percent Return`[-1]), 2)))
+  stock.lags[[name]] = make.lag.df(stock$`Percent Return`, max.lag)
+  stock.acf[[name]] = acf.table(stock.lags[[name]], max.lag)
+}
+```
+
+```{r}
+for (name in stock.names) {
+  draw.acf(stock.acf[[name]][1:num.plot.lags, ], paste(name, "ACF Plot"))
+}
+```
+
+```{r}
+acf.summary = data.frame(stock = stock.names,
+                         significant.lags = rep(NA, num.stocks),
+                         strongest.lag = rep(NA, num.stocks),
+                         strongest.r = rep(NA, num.stocks))
+
+for (i in 1:num.stocks) {
+  results = stock.acf[[stock.names[i]]]
+  biggest = which(abs(results$r) == max(abs(results$r)))
+  acf.summary$significant.lags[i] = paste(which(results$significant), collapse = ", ")
+  acf.summary$strongest.lag[i] = biggest
+  acf.summary$strongest.r[i] = results$r[biggest]
+}
+
+acf.summary
+```
+
+```{r}
+stock.models = list()
+model.summary = data.frame(stock = stock.names,
+                           lags.used = rep(NA, num.stocks),
+                           adj.r.squared = rep(NA, num.stocks))
+
+for (i in 1:num.stocks) {
+  name = stock.names[i]
+  results = stock.acf[[name]]
+  chosen.lags = which(results$significant)
+  if (length(chosen.lags) == 0) {
+    chosen.lags = which(abs(results$r) == max(abs(results$r)))
+  }
+  stock.models[[name]] = fit.ar.model(stock.lags[[name]], chosen.lags)
+  model.summary$lags.used[i] = paste(chosen.lags, collapse = ", ")
+  model.summary$adj.r.squared[i] = summary(stock.models[[name]])$adj.r.squared
+}
+
+model.summary
+```
+
+```{r}
+for (name in stock.names) {
+  show(name)
+  show(summary(stock.models[[name]]))
+}
+```
